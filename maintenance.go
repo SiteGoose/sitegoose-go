@@ -10,6 +10,7 @@ import (
 	"html"
 	"net/http"
 	"net/url"
+	"strings"
 	"sync"
 )
 
@@ -50,8 +51,9 @@ func maintenancePage(message string) []byte {
 }
 
 type maintenance struct {
-	core *core
-	skip func(*http.Request) bool
+	core  *core
+	skip  func(*http.Request) bool
+	trust string
 
 	mu       sync.Mutex
 	allowFor uint64
@@ -85,13 +87,30 @@ func (m *maintenance) decide(r *http.Request, ip string) maintenanceDecision {
 	}
 	if code := config.bypass; code != "" {
 		if query, err := url.ParseQuery(r.URL.RawQuery); err == nil && query.Get(previewCookie) == code {
-			return maintenanceDecision{setCookie: previewCookie + "=" + code + "; Path=/; Max-Age=86400; HttpOnly; SameSite=Lax"}
+			cookie := previewCookie + "=" + code + "; Path=/; Max-Age=86400; HttpOnly; SameSite=Lax"
+			if m.secure(r) {
+				cookie += "; Secure"
+			}
+			return maintenanceDecision{setCookie: cookie}
 		}
 		if c, err := r.Cookie(previewCookie); err == nil && c.Value == code {
 			return maintenanceDecision{}
 		}
 	}
 	return maintenanceDecision{closed: true}
+}
+
+// secure: the visitor reached the site over HTTPS, directly or, when a proxy
+// is trusted, as its X-Forwarded-Proto says.
+func (m *maintenance) secure(r *http.Request) bool {
+	if r.TLS != nil {
+		return true
+	}
+	if m.trust == "" {
+		return false
+	}
+	proto, _, _ := strings.Cut(r.Header.Get("X-Forwarded-Proto"), ",")
+	return strings.EqualFold(strings.TrimSpace(proto), "https")
 }
 
 func (m *maintenance) message() string {

@@ -202,7 +202,7 @@ func (p *Platform) load(name string, o Options) (err error) {
 	case ModuleFlags:
 		p.flags = true
 	case ModuleMaintenance:
-		p.maint = &maintenance{core: c, skip: o.Maintenance.Skip}
+		p.maint = &maintenance{core: c, skip: o.Maintenance.Skip, trust: o.TrustProxy}
 	case ModuleInventory:
 		p.inventory = newInventory(c, o.Inventory)
 	case ModulePosture:

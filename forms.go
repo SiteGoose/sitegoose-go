@@ -32,6 +32,9 @@ var cardDigits = regexp.MustCompile(`\b(?:\d[ -]?){12,18}\d\b`)
 const (
 	maxFormFields = 50
 	shieldAnswer  = "analytics-shield"
+	// A real answer is a short signed token; anything longer is no answer the
+	// tracker gave, and sent on it would be refused and the form let through.
+	maxShieldToken = 4096
 )
 
 // FormOptions say what the form is; Fields default to the request's form.
@@ -105,6 +108,9 @@ func checkForm(ctx context.Context, c *core, fields map[string][]string, ip stri
 	token := ""
 	if v := fields[shieldAnswer]; len(v) > 0 {
 		token = v[0]
+	}
+	if len(token) > maxShieldToken {
+		return FormResult{OK: false, Spam: true, Reasons: []string{"forged"}, Checked: true}
 	}
 	body := map[string]any{"token": token, "fields": plainFields(fields), "ip": ip}
 	if o.Email != "" {

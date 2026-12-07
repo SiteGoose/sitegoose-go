@@ -607,3 +607,43 @@ func TestFormsLeaveOutPrivateFields(t *testing.T) {
 		t.Fatal(got)
 	}
 }
+
+// Findings F25, F40 and F41 of the 2026-12-06 scan.
+func TestScanFixesGo(t *testing.T) {
+	// A HEAD runs the GET handler, so a GET rule covers it.
+	rules := compileRequestRules(map[string]any{"rules": []any{
+		map[string]any{"id": "get", "action": "block", "methods": []any{"get"}, "path": map[string]any{"exact": []any{"/admin"}}},
+	}})
+	if matchRequest(rules, "HEAD", "/admin", "") == nil || matchRequest(rules, "POST", "/admin", "") != nil {
+		t.Fatal("HEAD should match a GET rule, POST should not")
+	}
+
+	// The preview cookie is Secure over HTTPS (directly or via a trusted proxy) and not over plain HTTP.
+	c := newCollector(t)
+	p := configPlatform(t, c, map[string]any{"v": 1, "modules": map[string]any{}, "maintenance": map[string]any{
+		"on": true, "bypass": "letmein",
+	}}, ModuleMaintenance)
+	h := p.Middleware(theSite)
+	if got := call(h, "GET", "/?site_preview=letmein", browserAccept, nil).Header.Get("Set-Cookie"); strings.Contains(got, "Secure") {
+		t.Fatal("plain HTTP", got)
+	}
+	r := httptest.NewRequest("GET", "https://example.com/?site_preview=letmein", nil)
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, r)
+	if got := w.Header().Get("Set-Cookie"); !strings.HasSuffix(got, "; Secure") {
+		t.Fatal("HTTPS", got)
+	}
+	p.maint.trust = "1"
+	if got := call(h, "GET", "/?site_preview=letmein", browserAccept, map[string][]string{"X-Forwarded-Proto": {"https"}}).Header.Get("Set-Cookie"); !strings.HasSuffix(got, "; Secure") {
+		t.Fatal("trusted proxy", got)
+	}
+
+	// An oversized shield answer is spam, without asking the collector.
+	fc := newCollector(t)
+	fp := New(Options{SiteID: testSite, Secret: "s", Endpoint: fc.server.URL, Disable: allBut(ModuleForms)})
+	defer fp.Close(context.Background())
+	res := fp.CheckForm(nil, FormOptions{Fields: map[string][]string{shieldAnswer: {strings.Repeat("a", maxShieldToken+1)}}})
+	if res.OK || !res.Spam || len(fc.requests("/collectanalytics/shield/verify")) != 0 {
+		t.Fatal(res)
+	}
+}

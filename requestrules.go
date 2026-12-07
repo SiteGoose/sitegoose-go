@@ -542,11 +542,17 @@ func (s *ruleSection) regexHits(text string) bool {
 // characters of filler mustn't carry an attack past a rule.
 type preparedRequest struct {
 	method, rawPath, decodedPath, routedPath, rawQuery, decodedQuery, ua string
+	// The path and query as net/http reads them, when a "#" makes them
+	// differ (prepareRequest); nil otherwise.
+	whole *preparedRequest
 }
 
 // prepareRequest: target is the request target as the server received it,
 // query string and all. A "#" ends the path and the query: a raw client
-// can send one, and the router never sees what follows it.
+// can send one, and most routers never see what follows it. net/http keeps
+// it, though (url.ParseRequestURI splits at the first "?" only), so the app
+// may read it: the path and query as net/http splits them are kept too, and
+// a hit on either form counts.
 func prepareRequest(method, target, userAgent string) *preparedRequest {
 	pathPart, query := target, ""
 	if i := strings.IndexAny(target, "?#"); i >= 0 {
@@ -558,7 +564,19 @@ func prepareRequest(method, target, userAgent string) *preparedRequest {
 			}
 		}
 	}
+	var whole *preparedRequest
+	if strings.IndexByte(target, '#') >= 0 {
+		wholePath, wholeQuery, _ := strings.Cut(target, "?")
+		whole = &preparedRequest{
+			rawPath:      normalizeRulePath(wholePath),
+			decodedPath:  normalizeRulePath(decodeOnce(wholePath)),
+			routedPath:   routerPath(wholePath),
+			rawQuery:     strings.ToLower(wholeQuery),
+			decodedQuery: strings.ToLower(decodeOnce(wholeQuery)),
+		}
+	}
 	return &preparedRequest{
+		whole:       whole,
 		method:      strings.ToUpper(method),
 		rawPath:     normalizeRulePath(pathPart),
 		decodedPath: normalizeRulePath(decodeOnce(pathPart)),
@@ -575,13 +593,19 @@ func prepareRequest(method, target, userAgent string) *preparedRequest {
 
 // matches: every section the rule names matches the request.
 func (rule *requestRule) matches(req *preparedRequest) bool {
-	if len(rule.methods) > 0 && !containsString(rule.methods, req.method) {
+	// net/http answers a HEAD with the GET handler, so a GET rule covers it too.
+	if len(rule.methods) > 0 && !containsString(rule.methods, req.method) &&
+		!(req.method == "HEAD" && containsString(rule.methods, "GET")) {
 		return false
 	}
-	if s := rule.sections["path"]; s != nil && !s.hits(req.rawPath, req.decodedPath, req.routedPath) {
+	w := req.whole
+	if w == nil {
+		w = req
+	}
+	if s := rule.sections["path"]; s != nil && !s.hits(req.rawPath, req.decodedPath, req.routedPath, w.rawPath, w.decodedPath, w.routedPath) {
 		return false
 	}
-	if s := rule.sections["query"]; s != nil && !s.hits(req.rawQuery, req.decodedQuery) {
+	if s := rule.sections["query"]; s != nil && !s.hits(req.rawQuery, req.decodedQuery, w.rawQuery, w.decodedQuery) {
 		return false
 	}
 	if s := rule.sections["ua"]; s != nil && !s.hits(req.ua, req.ua) {

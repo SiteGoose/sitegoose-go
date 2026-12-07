@@ -25,6 +25,8 @@ type sharedRequestRules struct {
 		Target string  `json:"target"`
 		UA     string  `json:"ua"`
 		Expect *string `json:"expect"`
+		// What Go expects instead, where net/http reads a "#" differently.
+		ExpectNetHTTP *string `json:"expect_net_http"`
 	} `json:"requests"`
 	Patterns struct {
 		Refused []string `json:"refused"`
@@ -39,7 +41,9 @@ func TestSharedRequestRules(t *testing.T) {
 	for _, c := range cases.Requests {
 		got := matchRequest(rules, c.Method, c.Target, c.UA)
 		want := ""
-		if c.Expect != nil {
+		if c.ExpectNetHTTP != nil {
+			want = *c.ExpectNetHTTP
+		} else if c.Expect != nil {
 			want = *c.Expect
 		}
 		id := ""
