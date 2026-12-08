@@ -29,7 +29,7 @@ import (
 )
 
 // Version is the package's version, sent in the User-Agent.
-const Version = "0.4.5"
+const Version = "0.4.6"
 
 const (
 	sendTimeout = 5 * time.Second
@@ -167,8 +167,11 @@ type core struct {
 	maintenance maintenanceConfig
 	version     uint64 // goes up with every new config, so modules can rebuild what they derive from it
 	etag        string
-	loaded      []string
-	job         *periodic
+	// The dashboard's Check now (inventory.md), and who hears of each fetch.
+	inventoryRefresh *inventoryRefresh
+	configListeners  []func()
+	loaded           []string
+	job              *periodic
 
 	// Every background job, stopped by Close.
 	jobsMu sync.Mutex
@@ -347,9 +350,44 @@ type platformConfig struct {
 	Maintenance json.RawMessage            `json:"maintenance"`
 	Headers     []json.RawMessage          `json:"headers"`
 	Sync        float64                    `json:"sync"`
+	// The dashboard's Check now: a fresh inventory, wanted once.
+	InventoryRefresh *inventoryRefresh `json:"inventory_refresh"`
+}
+
+type inventoryRefresh struct {
+	ID string `json:"id"`
+	At string `json:"at"`
+}
+
+var refreshIDPattern = regexp.MustCompile(`^[a-f0-9]{24}$`)
+
+// onConfig calls fn after every switches fetch.
+func (c *core) onConfig(fn func()) {
+	c.mu.Lock()
+	c.configListeners = append(c.configListeners, fn)
+	c.mu.Unlock()
+}
+
+// currentInventoryRefresh is the dashboard's request for a fresh inventory,
+// if any.
+func (c *core) currentInventoryRefresh() *inventoryRefresh {
+	if !c.isOn(ModuleInventory) {
+		return nil
+	}
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return c.inventoryRefresh
 }
 
 func (c *core) syncSwitches() time.Duration {
+	defer func() {
+		c.mu.RLock()
+		listeners := append([]func(){}, c.configListeners...)
+		c.mu.RUnlock()
+		for _, fn := range listeners {
+			fn()
+		}
+	}()
 	headers := map[string]string{"X-Platform-Modules": strings.Join(c.loaded, ",")}
 	if app := c.checkIn(); app != "" {
 		headers["X-Platform-App"] = app
@@ -399,6 +437,10 @@ func (c *core) syncSwitches() time.Duration {
 		c.flags = flags
 		c.maintenance = parseMaintenance(data.Maintenance)
 		c.headers = safe
+		c.inventoryRefresh = nil
+		if r := data.InventoryRefresh; r != nil && refreshIDPattern.MatchString(r.ID) && r.At != "" {
+			c.inventoryRefresh = &inventoryRefresh{ID: r.ID, At: r.At}
+		}
 		c.etag = res.header.Get("ETag")
 		c.version++
 		c.mu.Unlock()

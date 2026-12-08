@@ -6,7 +6,9 @@ package sitegoose
 // after start and then once a day (the collector's `every`), so the Security
 // check can match them against known security holes (OSV.dev's "Go"
 // ecosystem, which also lists the standard library as "stdlib"). Runs in the
-// background, never in a request; names and versions only.
+// background, never in a request; names and versions only. The dashboard's
+// Check now asks for a list at once: the switches carry the request and the
+// next report answers it.
 //
 // It is what the binary was built from, not a lock file next to it: a Go
 // server is one binary, and the build info is the one list that can't
@@ -19,6 +21,7 @@ import (
 	"runtime/debug"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -98,39 +101,87 @@ type inventory struct {
 	core *core
 	host string
 	job  *periodic
+	// wakes the report early; the job's runNow.
+	wake func()
+
+	// The Check now being answered, and the last one answered.
+	mu       sync.Mutex
+	wanted   string
+	answered string
 }
 
 func newInventory(c *core, o InventoryOptions) *inventory {
 	i := &inventory{core: c, host: cleanHost(firstNonEmpty(o.Host, hostname()))}
 	i.job = c.every(inventoryFirst, i.report)
+	if i.job != nil {
+		i.wake = i.job.runNow
+		c.onConfig(i.onConfig)
+	}
 	return i
 }
 
-func (i *inventory) body() map[string]any {
+// onConfig: a request under two minutes old (a minute's grace for a clock
+// behind ours) and not answered yet wakes the report; a failed send is tried
+// again on the next switches fetch.
+func (i *inventory) onConfig() {
+	request := i.core.currentInventoryRefresh()
+	if request == nil {
+		return
+	}
+	at, err := time.Parse(time.RFC3339Nano, request.At)
+	if age := time.Since(at); err != nil || age <= -time.Minute || age >= 2*time.Minute {
+		return
+	}
+	i.mu.Lock()
+	if request.ID == i.answered || request.ID == i.wanted {
+		i.mu.Unlock()
+		return
+	}
+	i.wanted = request.ID
+	i.mu.Unlock()
+	i.wake()
+}
+
+func (i *inventory) body(refreshID string) map[string]any {
 	info, _ := debug.ReadBuildInfo()
 	packages := buildPackages(info, goVersion())
 	truncated := len(packages) > maxPackages
 	if truncated {
 		packages = packages[:maxPackages]
 	}
-	return map[string]any{
+	body := map[string]any{
 		"site_id": i.core.siteID, "host": i.host, "at": isoNow(),
 		"runtime": map[string]string{"go": goVersion()}, "packages": packages, "truncated": truncated,
 	}
+	if refreshID != "" {
+		body["refresh_id"] = refreshID
+	}
+	return body
 }
 
 func (i *inventory) report() time.Duration {
+	i.mu.Lock()
+	refreshID := i.wanted
+	i.wanted = ""
+	i.mu.Unlock()
 	if !i.core.isOn(ModuleInventory) {
 		return inventoryRetry
 	}
-	res := i.core.send(context.Background(), "inventory", "/events/inventory", http.MethodPost, i.body(), authBearer, nil)
+	res := i.core.send(context.Background(), "inventory", "/events/inventory", http.MethodPost, i.body(refreshID), authBearer, nil)
 	if !res.ok() {
 		return inventoryRetry
 	}
 	var answer struct {
-		Every float64 `json:"every"`
+		Every   float64 `json:"every"`
+		Enabled *bool   `json:"enabled"`
 	}
-	if res.json(&answer) && answer.Every > 0 {
+	parsed := res.json(&answer)
+	if refreshID != "" && !(parsed && answer.Enabled != nil && !*answer.Enabled) {
+		i.mu.Lock()
+		i.answered = refreshID
+		i.mu.Unlock()
+	}
+	if parsed && answer.Every > 0 {
 		if every := time.Duration(answer.Every) * time.Second; every > inventoryRetry {
 			return every
 		}
