@@ -55,6 +55,23 @@ func TestCgroupV2(t *testing.T) {
 	}
 }
 
+func TestSystemdUnit(t *testing.T) {
+	cases := map[string]string{
+		"0::/system.slice/app.service\n":                                                "app.service",
+		"12:memory:/system.slice/x.service\n1:name=systemd:/system.slice/app.service\n": "app.service",
+		"4:cpu,cpuacct:/\n12:memory:/system.slice/app.service\n":                        "app.service",
+		"0::/user.slice/user-1000.slice/user@1000.service/app.slice/dev.service\n":      "",
+		"0::/system.slice/docker-0123456789abcdef.scope\n":                              "",
+		"0::/\n": "",
+		"":       "",
+	}
+	for text, want := range cases {
+		if got := systemdUnit(text); got != want {
+			t.Errorf("systemdUnit(%q) = %q, want %q", text, got, want)
+		}
+	}
+}
+
 func TestCgroupV1(t *testing.T) {
 	files := map[string]string{
 		"/proc/self/cgroup": "12:memory:/docker/abc\n4:cpu,cpuacct:/docker/abc\n0::/\n",

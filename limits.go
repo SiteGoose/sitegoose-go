@@ -89,6 +89,43 @@ func kv(m map[string]float64, name string) optF {
 	return optF{v, ok}
 }
 
+var unitName = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9@._:\\-]{0,127}$`)
+
+// systemdUnit is the system service this process runs in ("app.service"), or
+// "": the "*.service" directly under system.slice, from the v2 line, else v1's
+// name=systemd tree, else its memory tree. The server agent names a service it
+// watches the same way, which is how the dashboard tells the app and that
+// service are one (resources.md, "unit"). A login's own units sit under
+// user.slice and a container in a .scope: neither is one.
+func systemdUnit(text string) string {
+	path, found := "", false
+	for _, line := range strings.Split(text, "\n") {
+		parts := strings.SplitN(strings.TrimSpace(line), ":", 3)
+		if len(parts) < 3 {
+			continue
+		}
+		if parts[0] == "0" && parts[1] == "" {
+			path = parts[2]
+			break
+		}
+		memory := false
+		for _, name := range strings.Split(parts[1], ",") {
+			memory = memory || name == "memory"
+		}
+		if parts[1] == "name=systemd" || (!found && memory) {
+			path, found = parts[2], true
+		}
+	}
+	unit := ""
+	names := strings.Split(path, "/")
+	for i := 1; i < len(names); i++ {
+		if names[i-1] == "system.slice" && strings.HasSuffix(names[i], ".service") && unitName.MatchString(names[i]) {
+			unit = names[i]
+		}
+	}
+	return unit
+}
+
 // cgroupPathSet are the paths /proc/self/cgroup names; "" for one it doesn't.
 type cgroupPathSet struct{ v2, memory, cpu string }
 

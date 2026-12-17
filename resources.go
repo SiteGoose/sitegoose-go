@@ -471,6 +471,7 @@ type resources struct {
 
 	// The limits pass (limits.go).
 	procKey       string
+	unit          string // the system service it runs in, or ""
 	cgroup        *cgroupDirs
 	lastCgroup    *cgroupReading
 	lastOverflows optF
@@ -510,6 +511,7 @@ func (r *resources) prime(at time.Time) {
 	rx, tx, ok := netCounters(r.read("/proc/net/dev"))
 	r.lastNet, r.hasNet = [2]int64{rx, tx}, ok
 	r.lastAt = at
+	r.unit = systemdUnit(r.read("/proc/self/cgroup"))
 	r.cgroup = findCgroup(r.read)
 	r.lastCgroup = readCgroup(r.cgroup, r.read)
 	r.lastOverflows = listenOverflows(r.read("/proc/net/netstat"))
@@ -525,6 +527,9 @@ func (r *resources) limitsRow(row map[string]any) map[string]any {
 	out := map[string]any{"proc_uptime_s": int64(r.uptime().Seconds())}
 	if r.procKey != "" {
 		out["proc_key"] = r.procKey
+	}
+	if r.unit != "" {
+		out["unit"] = r.unit
 	}
 	memTotal, _ := row["mem_total_mb"].(int64)
 	cores, _ := row["cpu_cores"].(int)
